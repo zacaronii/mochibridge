@@ -247,7 +247,7 @@ class Bridge:
         return await self.syncer.run_once()
 
     async def refresh_idmap(self, force: bool = False) -> int | None:
-        return idmap.refresh(self.db, self.cfg.idmap_db, self.cfg.idmap_refresh_hours, force=force)
+        return await idmap.refresh_async(self.db, self.cfg, force=force)
 
     async def run_forever(self, sync_seconds: int = 30) -> None:
         async def poll_loop(name: str) -> None:

@@ -216,7 +216,7 @@ class Migration:
 
     async def step_c(self, sources: dict[str, Any], nagare_db: str | None) -> dict[str, Any]:
         """Backfill through the live pipeline: same filters/resolver/desired logs, then a live sync."""
-        idmap.refresh(self.db, self.cfg.idmap_db, self.cfg.idmap_refresh_hours)
+        idmap.refresh(self.db, self.cfg)
         now = utcnow()
         stats = {}
         for name, src in sources.items():

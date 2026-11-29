@@ -22,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.datastructures import UploadFile as StarletteUpload
 
-from .. import settings
+from .. import idmap, settings
 from ..config import _INHERIT, ConfigError
 from ..db import iso, parse_iso, utcnow
 from ..models import ACTIVITY_TYPES as ACTIVITIES, CONTENT_TYPES
@@ -164,6 +164,7 @@ def create_app(bridge: Bridge, store: settings.SettingsStore | None) -> FastAPI:
         return render(request, "dashboard.html", sources=sources, version=version, playing=playing, recent=recent,
                       youtube=youtube_status() if "youtube" in bridge.sources else None,
                       heartbeat=db.get_cursor("service", "heartbeat"), last_error=db.get_cursor("service", "last_error"),
+                      idmap=idmap.info(db, bridge.cfg),
                       events=db.all("SELECT * FROM events ORDER BY id DESC LIMIT 25"))
 
     @app.get("/review", response_class=HTMLResponse)

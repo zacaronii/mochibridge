@@ -22,6 +22,19 @@
     </div>
   </div>
   {% endfor %}
+  <div class="card">
+    <div class="k">ID map</div>
+    {% set la = idmap.last_attempt or {} %}
+    <div class="v">{{ '{:,}'.format(idmap.rows) }}<small> rows</small></div>
+    <div class="small muted">{{ {'release': 'anibridge-mappings release', 'anibridge': 'anibridge DB',
+      'anibridge_fallback': 'anibridge DB (no release download yet)'}.get(idmap.source, 'not imported yet') }}
+      {% if idmap.generated_on %}· generated {{ idmap.generated_on[:10] }}{% endif %}</div>
+    <div class="small">
+      <span class="dot {{ 'bad' if la.status == 'failed' or not idmap.rows else 'ok' }}"></span>
+      imported {{ idmap.imported_at|ago }}
+      {% if la.status == 'failed' %}· <span style="color:var(--bad)" title="{{ la.error }}">last download failed {{ la.attempted_at|ago }}</span>{% endif %}
+    </div>
+  </div>
 </div>
 
 {% if youtube is not none %}

@@ -11,6 +11,7 @@ from typing import Any
 import yaml
 
 from . import lang
+from .idmap import URL as IDMAP_URL
 
 SOURCES = ("abs", "kavita", "jellyfin", "youtube", "push")
 NO_SERVER = {"youtube", "push"}     # sources that don't talk to a configured server (no url/api_key needed)
@@ -156,7 +157,9 @@ class Config:
     kechimochi_url: str = "http://kechimochi:3000"
     kechimochi_url_from: str = "default"      # default | config | KECHIMOCHI_URL (shown on the Settings page)
     upload_covers: bool = True
-    idmap_db: str | None = None
+    idmap_source: str = "release"             # release (download anibridge-mappings) | anibridge (its app's DB)
+    idmap_url: str = IDMAP_URL
+    idmap_db: str | None = None               # anibridge's anibridge.db (source anibridge, or the release's fallback)
     idmap_refresh_hours: float = 24
     anilist_titles: bool = True
     migration_delete_logs: list[int] = field(default_factory=list)
@@ -237,7 +240,9 @@ def parse(raw: dict[str, Any], env: dict[str, str] | None = None) -> Config:
         kechimochi_url_from="KECHIMOCHI_URL" if env.get("KECHIMOCHI_URL") else "config" if k.get("base_url")
         else "default",
         upload_covers=bool(k.get("upload_covers", True)),
-        idmap_db=idm.get("anibridge_db"),
+        idmap_source=str(idm.get("source") or "release").strip().lower(),
+        idmap_url=str(idm.get("url") or IDMAP_URL).strip(),
+        idmap_db=idm.get("anibridge_db") or None,
         idmap_refresh_hours=float(idm.get("refresh_hours", 24)),
         anilist_titles=bool(raw.get("anilist_titles", True)),
         migration_delete_logs=[int(x) for x in (raw.get("migration") or {}).get("delete_logs") or []],
@@ -251,6 +256,10 @@ def parse(raw: dict[str, Any], env: dict[str, str] | None = None) -> Config:
         override_map=list(ov.get("map") or []),
         override_ignore=list(ov.get("ignore") or []),
     )
+    if cfg.idmap_source not in ("release", "anibridge"):
+        raise ConfigError("idmap.source must be 'release' or 'anibridge'")
+    if cfg.idmap_source == "anibridge" and not cfg.idmap_db:
+        raise ConfigError("idmap.source 'anibridge' needs idmap.anibridge_db")
     if cfg.long_session_action not in ("log", "review"):
         raise ConfigError("long_sessions.action must be 'log' or 'review'")
     for name, key, allowed in CHOICES:

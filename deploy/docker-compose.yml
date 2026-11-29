@@ -21,7 +21,8 @@ services:
       - media                                # kechimochi, Jellyfin, Kavita, Audiobookshelf
     volumes:
       - ${APPDATA}/mochibridge:/data         # config.yaml, bridge.sqlite, backups/, youtube-cookies.txt
-      - ${APPDATA}/anibridge:/anibridge:ro   # optional: anibridge's ID map (AniDB/TVDB/TMDB -> AniList)
+      # Optional: only for idmap.source anibridge (or as the release download's first-run fallback).
+      # - ${APPDATA}/anibridge:/anibridge:ro
     # The web UI has no login: keep it off the internet. Either publish it on a LAN address...
     ports:
       - "192.0.2.10:8080:8080"               # replace with this host's LAN IP

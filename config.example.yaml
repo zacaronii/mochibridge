@@ -20,8 +20,12 @@ web:
   kechimochi_url: https://kechimochi.example.com   # kechimochi as your browser reaches it, for links from the UI
                                                    # (KECHIMOCHI_PUBLIC_URL overrides it)
 
-idmap:                           # AniDB/TVDB/TMDB/IMDB -> AniList IDs, copied from anibridge (read-only)
-  anibridge_db: /anibridge/anibridge.db
+idmap:                           # AniDB/TVDB/TMDB/IMDB -> AniList IDs for series matching
+  source: release                #   release: download the anibridge-mappings release file (checked; a bad
+                                 #     download keeps the last good mappings)
+                                 #   anibridge: copy them from the anibridge app's database (read-only)
+  # url: https://github.com/anibridge/anibridge-mappings/releases/download/v3/mappings.min.json
+  # anibridge_db: /anibridge/anibridge.db   # source anibridge; with release, used until the first download succeeds
   refresh_hours: 24
 
 # Tracking rules stack: source enabled AND library tracked AND language allowed AND long enough.

@@ -11,7 +11,7 @@ an iOS Shortcut feed it YouTube viewing.
 
 | Source | Where the time comes from | Entry |
 |---|---|---|
-| **Jellyfin** | `/Sessions` sampled every 15 s. Time counts only while the playback position moves *and* the audio track being played is in an allowed language. Resumed fragments are joined into one play. The Playback Reporting plugin is a backstop for plays the sampler missed | One per series (or movie), with AniList IDs from [anibridge](https://github.com/anibridge/anibridge)'s mapping DB when available |
+| **Jellyfin** | `/Sessions` sampled every 15 s. Time counts only while the playback position moves *and* the audio track being played is in an allowed language. Resumed fragments are joined into one play. The Playback Reporting plugin is a backstop for plays the sampler missed | One per series (or movie), with AniList IDs from the [anibridge-mappings](https://github.com/anibridge/anibridge-mappings) release when available |
 | **Kavita** | Reading history: one log per reading session and chapter. Sessions Kavita invents from bulk "mark as read" are ignored by default | One per series |
 | **Audiobookshelf** | Your listening sessions | One per podcast or book |
 | **YouTube** | See [YouTube](#youtube) below | One per channel |
@@ -42,7 +42,7 @@ source adapter ──▶ filters ──▶ resolver ──▶ desired state (SQL
 
 | Page | What it's for |
 |---|---|
-| Status | Health of each source, minutes today and over the last 7 days, what Jellyfin is playing now, recent logs, the event feed, YouTube quick log |
+| Status | Health of each source and of the ID map (where it came from, its age and row count), minutes today and over the last 7 days, what Jellyfin is playing now, recent logs, the event feed, YouTube quick log |
 | Review | Sessions held by a `review` rule: approve (log) or reject, one at a time or in bulk |
 | Activity | Every log and its sync state; skipped sessions with the reason, and **Log anyway** |
 | Mappings | Which kechimochi entry each series logs to: link it to another entry (its logs move), create a new one, or ignore the series |
@@ -147,7 +147,8 @@ cp secrets.env.example secrets.env          # API keys (gitignored)
 
 Global flags: `-c/--config`, `--db`, `--mode dry_run|live`, `--kechimochi <url>` (e.g. a throwaway test instance).
 
-Other commands: `health` (the container healthcheck), `idmap-refresh`, `jellyfin-debug` (watch `/Sessions` sampling live)
+Other commands: `health` (the container healthcheck), `idmap-refresh` (download the ID map now and show its source,
+age and row count), `jellyfin-debug` (watch `/Sessions` sampling live)
 and `jellyfin-golive` (mark the moment live Jellyfin tracking takes over from Nagare's records).
 
 ### Moving over from Nagare
@@ -186,7 +187,7 @@ mochibridge is glue between other people's work. Thank you to:
 
 - **[kechimochi](https://github.com/Morgawr/kechimochi)** by Morgawr: the immersion tracker this whole project feeds, and the HTTP API that makes it possible.
 - **[Nagare](https://github.com/bpwhelan/Nagare)** by bpwhelan: its kechimochi sync came first and showed what this could be. mochibridge reads its records to carry Jellyfin history over and migrates its entries without duplicates.
-- **[anibridge](https://github.com/anibridge/anibridge)** and **[anibridge-mappings](https://github.com/anibridge/anibridge-mappings)**: the AniDB/TVDB/TMDB/IMDB → AniList ID map behind series matching.
+- **[anibridge](https://github.com/anibridge/anibridge)** and **[anibridge-mappings](https://github.com/anibridge/anibridge-mappings)**: the AniDB/TVDB/TMDB/IMDB → AniList ID map behind series matching. mochibridge downloads the anibridge-mappings release and reads it with anibridge's own rules (or copies the anibridge app's database with `idmap.source: anibridge`).
 - **[AniList](https://anilist.co)**: its public GraphQL API provides the native, romaji and English titles used to match existing entries.
 - **[Jellyfin](https://github.com/jellyfin/jellyfin)** and its **[Playback Reporting](https://github.com/jellyfin/jellyfin-plugin-playbackreporting)** plugin, **[Shokofin](https://github.com/ShokoAnime/Shokofin)** / [Shoko](https://shokoanime.com), **[Kavita](https://github.com/Kareadita/Kavita)** and **[Audiobookshelf](https://github.com/advplyr/audiobookshelf)**: the servers whose APIs it reads.
 - The Python libraries it's built on: [HTTPX](https://www.python-httpx.org), [FastAPI](https://fastapi.tiangolo.com), [Uvicorn](https://www.uvicorn.org), [Jinja](https://jinja.palletsprojects.com), [ruamel.yaml](https://sourceforge.net/projects/ruamel-yaml/), [PyYAML](https://pyyaml.org) and [python-multipart](https://github.com/Kludex/python-multipart), with [pytest](https://pytest.org) and [RESPX](https://lundberg.github.io/respx/) for tests.

@@ -60,7 +60,9 @@ async def run_preview(cfg: Config, out_dir: str | Path, wanted: list[str] | None
     sources: dict[str, Source] = {n: SOURCE_CLASSES[n](pcfg, db) for n, sc in pcfg.sources.items() if sc.enabled}
     bridge = Bridge(pcfg, db, km, sources)
     try:
-        idmap.refresh(db, pcfg.idmap_db, force=True)
+        # The live database's ID map when it has one (no second download), else a fresh import.
+        if idmap.copy_from(db, cfg.db_path) is None:
+            idmap.refresh(db, pcfg, force=True)
         now = utcnow()
         stats: dict[str, PollStats] = {}
         for name, src in sources.items():

@@ -10,6 +10,7 @@ import sys
 from collections import Counter
 
 from . import config as config_mod
+from . import idmap
 from .db import DB, utcnow
 from .kechimochi import Kechimochi
 from .service import Bridge, parse_since
@@ -132,7 +133,14 @@ async def cmd_pending(bridge: Bridge, args) -> int:
 
 async def cmd_idmap(bridge: Bridge, args) -> int:
     n = await bridge.refresh_idmap(force=True)
-    print(f"imported {n} mappings" if n is not None else "anibridge DB not available; kept previous mappings")
+    st = idmap.info(bridge.db, bridge.cfg)
+    print(f"imported {n} mappings" if n is not None else "no new mappings imported; kept the previous ones")
+    print(f"source {st['source'] or 'none'} (setting: {st['setting']}), {st['rows']} rows, imported {st['imported_at']}"
+          + (f", release generated {st['generated_on']}" if st.get("generated_on") else ""))
+    last = st.get("last_attempt") or {}
+    if last.get("status") == "failed":
+        print(f"last release download failed {last.get('attempted_at')}: {last.get('error')}")
+        return 1
     return 0
 
 

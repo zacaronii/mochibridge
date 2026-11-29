@@ -51,6 +51,7 @@ async def test_pages_render(setup):
         assert r.status_code == 200, path
     assert "Held Podcast" in client.get("/review").text
     assert "おしゃべり７２％" in client.get("/").text
+    assert "ID map" in client.get("/").text and "not imported yet" in client.get("/").text
     assert 'class="count">1<' in client.get("/").text            # pending review badge
 
 
