@@ -2,6 +2,7 @@ import json
 import os
 import re
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -113,6 +114,24 @@ def test_api_auth_progress_log_and_cookies(tmp_path):
         z.writestr("manifest.json", '{"version": "9.1.0"}')
     assert c.get("/api/youtube/status", headers=auth).json()["extension_latest"] == "9.1.0"
     assert c.post("/api/youtube/cookies", content=b"hello", headers={**auth, "content-type": "text/plain"}).status_code == 400
+
+
+def test_cookies_are_private_before_they_are_written(tmp_path, monkeypatch):
+    b, km, src = make()
+    b.cfg.db_path = str(tmp_path / "bridge.sqlite")
+    seen = []
+    real = Path.write_text
+
+    def write_text(path, *args, **kw):
+        n = real(path, *args, **kw)
+        seen.append(oct(path.stat().st_mode & 0o777))
+        return n
+    monkeypatch.setattr(Path, "write_text", write_text)
+    (tmp_path / "youtube-cookies.tmp").touch(mode=0o644)            # left behind by a crash
+    c = TestClient(create_app(b, None))
+    r = c.post("/api/youtube/cookies", content=b".youtube.com\tTRUE\t/\tTRUE\t0\tSID\tx",
+               headers={"authorization": "Bearer secret-token", "content-type": "text/plain"})
+    assert r.json() == {"ok": True} and seen == ["0o600"]
 
 
 def test_api_disabled_without_token():

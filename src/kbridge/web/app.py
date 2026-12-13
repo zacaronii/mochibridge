@@ -491,8 +491,9 @@ def create_app(bridge: Bridge, store: settings.SettingsStore | None) -> FastAPI:
             raise HTTPException(400, "that isn't a cookies.txt for youtube.com")
         p = cookies_path()
         tmp = p.with_suffix(".tmp")
+        tmp.unlink(missing_ok=True)
+        tmp.touch(mode=0o600)           # private before the cookies are in it
         tmp.write_text("# Netscape HTTP Cookie File\n" + "\n".join(lines) + "\n", encoding="utf-8")
-        tmp.chmod(0o600)
         tmp.replace(p)
         if not from_extension:
             bridge.db.event("info", "youtube", "YouTube sign-in cookies uploaded")
