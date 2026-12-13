@@ -97,6 +97,33 @@ async def test_duplicate_flag_via_suggested_entry():
     assert "possible_duplicate:#45 35m (suggested entry)" in row["flags"]
 
 
+async def test_report_lists_held_sessions():
+    db = DB(":memory:")
+    b = Bridge(cfg(), db, FakeKechimochi(), {})
+    st = PollStats("jellyfin", datetime(1970, 1, 1, tzinfo=timezone.utc))
+    p = polled("series:x", "Held", "s1", 18, 24)
+    p.decision = Decision.hold("language:unknown")
+    await b.ingest(p, st)
+    rep = await report.build(db, b.km, cfg(), {"jellyfin": st}, SyncStats())
+    assert [(r["series"], r["minutes"], r["included"], r["reason"]) for r in rep.rows] \
+        == [("Held", 24, "no", "held:language:unknown")]
+
+
+async def test_comparison_keeps_sources_with_the_same_title_apart():
+    """An anime Nagare logged and its manga in Kavita: the reading isn't extra minutes of the anime."""
+    km = FakeKechimochi([entry(13, "ルミナリア", content_type="Anime")])
+    km.logs = {40: {"id": 40, "media_id": 13, "duration_minutes": 24, "characters": 0, "date": "2026-10-18",
+                    "date_precision": "day", "activity_type": "Watching", "notes": marker("jellyfin|ep5")}}
+    db = DB(":memory:")
+    b = Bridge(cfg(), db, km, {})
+    await b.ingest(polled("series:l", "ルミナリア", "s1", 18, 24, "jellyfin|ep5"), PollStats("jellyfin", datetime.now(timezone.utc)))
+    manga = polled("kv:l", "ルミナリア", "s2", 18, 50)
+    manga.event.source = manga.event.series.source = "kavita"
+    await b.ingest(manga, PollStats("kavita", datetime.now(timezone.utc)))
+    rep = await report.build(db, km, cfg(), {}, SyncStats())
+    assert [(c["nagare_minutes"], c["bridge_minutes"]) for c in rep.comparison] == [(24, 24)]
+
+
 @respx.mock
 async def test_read_only_client_refuses_writes():
     respx.get("http://k/api/media").respond(json=[{"id": 1, "title": "x", "description": ""}])
