@@ -199,6 +199,7 @@ class YouTubeSource:
         hit += self.db.execute("DELETE FROM skips WHERE source='youtube' AND session_id=?", (sid,)).rowcount
         hit += self.db.execute("DELETE FROM reviews WHERE source='youtube' AND session_id=? AND status='pending'",
                                (sid,)).rowcount
+        hit += self.db.execute("DELETE FROM yt_pending WHERE session_id=?", (sid,)).rowcount
         if hit:
             self.db.event("info", "youtube", f"history estimate for {video_id} replaced by the {kind} session")
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Protocol
+from typing import Callable, Protocol
 
 from ..filters import Decision
 from ..models import ActivityEvent
@@ -26,13 +26,15 @@ class Library:
 class Polled:
     """One session from a source and the decision about it. `event` is kept even for skipped sessions
     when the adapter could build it, so previews can show what was skipped; `info` describes sessions
-    rejected before an event existed (e.g. untracked library)."""
+    rejected before an event existed (e.g. untracked library). `done` is called once the session is stored
+    (logged, held or skipped), for a source that keeps it until then."""
     session_id: str
     item_key: str
     event: ActivityEvent | None
     decision: Decision
     detail: str = ""
     info: dict = field(default_factory=dict)
+    done: Callable[[], object] | None = None
 
 
 class Source(Protocol):
