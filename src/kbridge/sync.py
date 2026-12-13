@@ -29,6 +29,11 @@ def backoff(attempts: int) -> timedelta:
     return timedelta(seconds=min(BACKOFF_MAX, BACKOFF_MIN * 2 ** max(0, attempts - 1)))
 
 
+def same_log(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    return all((a.get(k) or "") == (b.get(k) or "")
+               for k in ("duration_minutes", "characters", "date", "activity_type", "notes"))
+
+
 @dataclass
 class SyncStats:
     media_created: int = 0
@@ -66,15 +71,15 @@ class Syncer:
 
     def _fail(self, table: str, keys: dict[str, Any], row, err: Exception, stats: SyncStats, what: str) -> None:
         attempts = row["attempts"] + 1
-        transient = isinstance(err, KechimochiError) and err.transient
+        transient = not isinstance(err, KechimochiError) or err.transient    # e.g. a media server's cover
         delay = backoff(attempts) if transient else timedelta(seconds=BACKOFF_MAX)
         where = " AND ".join(f"{k}=?" for k in keys)
         self.db.execute(f"UPDATE {table} SET attempts=?, next_attempt_at=?, last_error=? WHERE {where}",
-                        (attempts, iso(utcnow() + delay), str(err)[:500], *keys.values()))
+                        (attempts, iso(utcnow() + delay), (str(err) or repr(err))[:500], *keys.values()))
         stats.errors += 1
         level = "warn" if transient else "error"
-        self.db.event(level, keys.get("source"), f"{what} failed (attempt {attempts}): {err}")
-        log.warning("%s failed: %s", what, err)
+        self.db.event(level, keys.get("source"), f"{what} failed (attempt {attempts}): {str(err) or repr(err)}")
+        log.warning("%s failed: %r", what, err)
 
     # ------------------------------------------------------------------ media
     async def sync_series(self, stats: SyncStats) -> None:
@@ -87,7 +92,7 @@ class Syncer:
                     await self._create(row, stats)
                 else:
                     await self._fill(row, stats)
-            except KechimochiError as e:
+            except Exception as e:      # whatever it is (a cover comes from another server), only this row waits
                 self._fail("series_map", keys, row, e, stats, f"media sync for {row['title']!r}")
 
     async def _create(self, row, stats: SyncStats) -> None:
@@ -106,15 +111,17 @@ class Syncer:
             if existing is None:
                 raise
             media_id, method = existing["id"], "conflict"
-        self.db.execute(
+        mine = self.db.execute(
             "UPDATE series_map SET media_id=?, status='linked', link_method=?, written_keys=?,"
             " meta_synced_hash=?, attempts=0, next_attempt_at=NULL, last_error=NULL"
-            " WHERE source=? AND series_key=?",
+            " WHERE source=? AND series_key=? AND status='pending_create'",
             (media_id, method, json.dumps(fields if method == "created" else {}, ensure_ascii=False),
              stable_hash(row["desired_json"]) if method == "created" else None,
-             row["source"], row["series_key"]))
+             row["source"], row["series_key"])).rowcount
         self.db.event("info", row["source"], f"{method} kechimochi entry #{media_id} {row['title']!r}")
         stats.details.append(f"{method} #{media_id} {row['title']}")
+        if not mine:        # mapped to another entry (or ignored) while the request was out: that decision stands
+            return
         row = self.db.one("SELECT * FROM series_map WHERE source=? AND series_key=?",
                           (row["source"], row["series_key"]))
         await self._fill(row, stats)
@@ -127,11 +134,13 @@ class Syncer:
         want_cover = self.cfg.upload_covers and row["cover_ref"] and not row["cover_done"]
         if row["meta_synced_hash"] == meta_hash and not want_cover:
             return
+        # Only for the entry this pass worked on: the series may be mapped to another one while a request is out.
+        where = " WHERE source=? AND series_key=? AND media_id=?"
+        same = (row["source"], row["series_key"], row["media_id"])
         current = await self.km.get_media(row["media_id"])
         if current is None:
-            self.db.execute("UPDATE series_map SET status='needs_mapping', media_id=NULL, last_error=?"
-                            " WHERE source=? AND series_key=?",
-                            (f"entry #{row['media_id']} no longer exists", row["source"], row["series_key"]))
+            self.db.execute("UPDATE series_map SET status='needs_mapping', media_id=NULL, last_error=?" + where,
+                            (f"entry #{row['media_id']} no longer exists", *same))
             self.db.event("warn", row["source"],
                           f"entry #{row['media_id']} for {row['title']!r} was deleted; needs mapping")
             return
@@ -151,8 +160,8 @@ class Syncer:
                 stats.media_updated += 1
                 current = updated
             if not self.dry:
-                self.db.execute("UPDATE series_map SET meta_synced_hash=?, written_keys=? WHERE source=? AND series_key=?",
-                                (meta_hash, json.dumps(new_written, ensure_ascii=False), row["source"], row["series_key"]))
+                self.db.execute("UPDATE series_map SET meta_synced_hash=?, written_keys=?" + where,
+                                (meta_hash, json.dumps(new_written, ensure_ascii=False), *same))
 
         if want_cover:
             if (current.get("cover_image") or "").strip():
@@ -169,13 +178,34 @@ class Syncer:
                     stats.covers += 1
                 done = True
             if done and not self.dry:
-                self.db.execute("UPDATE series_map SET cover_done=1 WHERE source=? AND series_key=?",
-                                (row["source"], row["series_key"]))
+                self.db.execute("UPDATE series_map SET cover_done=1" + where, same)
         if not self.dry:
-            self.db.execute("UPDATE series_map SET attempts=0, next_attempt_at=NULL, last_error=NULL"
-                            " WHERE source=? AND series_key=?", (row["source"], row["series_key"]))
+            self.db.execute("UPDATE series_map SET attempts=0, next_attempt_at=NULL, last_error=NULL" + where, same)
 
     # ------------------------------------------------------------------- logs
+    async def _create_log(self, keys: dict[str, Any], payload: dict[str, Any]) -> int:
+        """POST a log, after noting what is being sent and which identical logs the entry already has: if the
+        answer is lost (timeout, restart, kill), `_lost_log` can tell the one this request made from those."""
+        before = [l["id"] for l in await self.km.logs_for_media(payload["media_id"]) if same_log(l, payload)]
+        self.db.execute("UPDATE logs SET create_sent=? WHERE source=? AND session_id=? AND item_key=?",
+                        (json.dumps({"log": payload, "before": before}, ensure_ascii=False), *keys.values()))
+        return await self.km.create_log(payload)
+
+    async def _lost_log(self, row) -> int | None:
+        """The log an earlier, unanswered create made after all, or None. It is exactly what was sent (the
+        session may have grown since), wasn't there before, and isn't another session's log."""
+        if not row["create_sent"]:
+            return None
+        sent = json.loads(row["create_sent"])
+        for l in sorted(await self.km.logs_for_media(sent["log"]["media_id"]), key=lambda l: l["id"]):
+            if same_log(l, sent["log"]) and l["id"] not in sent["before"] \
+                    and not self.db.one("SELECT 1 FROM logs WHERE log_id=?", (l["id"],)):
+                self.db.execute("UPDATE logs SET log_id=? WHERE source=? AND session_id=? AND item_key=?",
+                                (l["id"], row["source"], row["session_id"], row["item_key"]))
+                self.db.event("info", row["source"], f"log #{l['id']} had arrived after all; not sent again")
+                return l["id"]
+        return None
+
     async def sync_logs(self, stats: SyncStats) -> None:
         rows = self.db.all(
             "SELECT l.*, s.media_id, s.status AS series_status, s.title AS series_title FROM logs l"
@@ -199,11 +229,11 @@ class Syncer:
                     self._dry_op(stats, method, path, payload,
                                  f"{row['series_title']!r} {desired['date']} {desired['duration_minutes']}m")
                     continue
-                if row["log_id"] is None:
-                    log_id = await self.km.create_log(payload)
+                log_id = row["log_id"] or await self._lost_log(row)
+                if log_id is None:
+                    log_id = await self._create_log(keys, payload)
                     stats.logs_created += 1
                 else:
-                    log_id = row["log_id"]
                     try:
                         await self.km.put_log(log_id, payload)
                     except KechimochiError as e:
@@ -213,34 +243,48 @@ class Syncer:
                         self.db.event("info", row["source"], f"log #{log_id} was deleted in kechimochi; not recreating")
                     else:
                         stats.logs_updated += 1
+                # Synced is what was sent, to the entry it was sent to: either may have changed while the request was
+                # out (the session grew, the series was mapped elsewhere), and then the next pass sends it.
                 self.db.execute(
-                    "UPDATE logs SET log_id=?, synced_hash=desired_json, attempts=0, next_attempt_at=NULL,"
-                    " last_error=NULL WHERE source=? AND session_id=? AND item_key=?",
-                    (log_id, *keys.values()))
-            except KechimochiError as e:
+                    "UPDATE logs SET log_id=?, synced_hash=CASE WHEN (SELECT media_id FROM series_map s WHERE"
+                    " s.source=logs.source AND s.series_key=logs.series_key) IS ? THEN ? END, create_sent=NULL,"
+                    " attempts=0, next_attempt_at=NULL, last_error=NULL"
+                    " WHERE source=? AND session_id=? AND item_key=?",
+                    (log_id, row["media_id"], row["desired_json"], *keys.values()))
+            except Exception as e:
                 self._fail("logs", keys, row, e, stats, f"log {row['session_id']} for {row['series_title']!r}")
 
     async def sync_retractions(self, stats: SyncStats) -> None:
         """Logs superseded by a better source: delete the one already in kechimochi, then forget the row."""
         for row in self.db.all("SELECT * FROM logs WHERE retracted = 1"):
             where = (row["source"], row["session_id"], row["item_key"])
-            if row["log_id"] is not None:
-                if self.dry:
-                    self._dry_op(stats, "DELETE", f"/api/logs/{row['log_id']}", None, "superseded by a better source")
+            log_id = row["log_id"]
+            if self.dry:
+                if log_id is not None:
+                    self._dry_op(stats, "DELETE", f"/api/logs/{log_id}", None, "superseded by a better source")
                     continue
+            else:
                 try:
-                    await self.km.delete_log(row["log_id"])
+                    log_id = log_id or await self._lost_log(row)
+                    if log_id is not None:
+                        await self.km.delete_log(log_id)
                 except KechimochiError as e:
                     if not e.not_found:
                         stats.errors += 1
-                        self.db.event("warn", row["source"], f"couldn't remove superseded log #{row['log_id']}: {e}")
+                        self.db.event("warn", row["source"], f"couldn't remove superseded log #{log_id or '?'}: {e}")
                         continue
-                self.db.event("info", row["source"], f"removed log #{row['log_id']} (superseded by a better source)")
+                if log_id is not None:
+                    self.db.event("info", row["source"], f"removed log #{log_id} (superseded by a better source)")
             self.db.execute("DELETE FROM logs WHERE source=? AND session_id=? AND item_key=?", where)
 
     async def run_once(self) -> SyncStats:
         stats = SyncStats()
-        await self.sync_series(stats)
-        await self.sync_retractions(stats)
-        await self.sync_logs(stats)
+        failed = None
+        for step in (self.sync_series, self.sync_retractions, self.sync_logs):
+            try:                    # one step failing doesn't hold back the next (logs need only a linked entry)
+                await step(stats)
+            except Exception as e:
+                failed = failed or e
+        if failed:
+            raise failed
         return stats

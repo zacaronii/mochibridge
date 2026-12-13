@@ -5,7 +5,10 @@ import uuid
 
 import pytest
 
+from kbridge import config
+from kbridge.db import DB, utcnow
 from kbridge.kechimochi import Conflict, Kechimochi, KechimochiError
+from kbridge.service import Bridge, PollStats
 from images import WEBP, png
 
 pytestmark = pytest.mark.integration
@@ -62,6 +65,25 @@ async def test_logs(km):
     with pytest.raises(KechimochiError) as e:
         await km.put_log(lid, log)
     assert e.value.not_found
+
+
+async def test_lost_create_is_found_again(km):
+    """The real server saves the log, but the answer never reaches the bridge."""
+    from test_resolver_sync import FakeSource, meta, polled
+    b = Bridge(config.parse({"mode": "live", "sources": {}}, {}), DB(":memory:"), km, {"abs": FakeSource()})
+    await b.ingest(polled(meta(title=f"再送 {uuid.uuid4().hex[:6]}"), note=" #1 · 一行目\n二行目 "), PollStats("abs", utcnow()))
+    real = km.create_log
+
+    async def lost(log):
+        await real(log)
+        raise KechimochiError(None, "ReadTimeout")
+    km.create_log = lost
+    await b.sync()
+    km.create_log = real
+    b.db.execute("UPDATE logs SET next_attempt_at=NULL")
+    await b.sync()
+    row = b.db.one("SELECT l.log_id, s.media_id FROM logs l JOIN series_map s USING(source, series_key)")
+    assert [l["id"] for l in await km.logs_for_media(row["media_id"])] == [row["log_id"]]
 
 
 async def test_cover_png_and_webp(km):

@@ -244,7 +244,8 @@ class PushSource:
             old.unlink(missing_ok=True)
         # An entry that already exists gets it at the next sync, without waiting for another session post. The sync
         # still fills only an empty cover, so re-arming it never replaces one (it does refill a cover you cleared).
-        self.db.execute("UPDATE series_map SET cover_ref=?, cover_done=0 WHERE source='push' AND series_key=?",
+        self.db.execute("UPDATE series_map SET cover_ref=?, cover_done=0, attempts=0, next_attempt_at=NULL"
+                        " WHERE source='push' AND series_key=?",
                         (f"file:{target.name}", e["key"]))
         log.info("cover stored for %s (%d KB)", e["key"], len(data) // 1024)
         return e["key"]
