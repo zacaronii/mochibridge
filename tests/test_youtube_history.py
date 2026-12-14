@@ -7,6 +7,7 @@ import pytest
 from fakes import FakeKechimochi, entry
 from kbridge import config
 from kbridge.db import DB, iso
+from kbridge.kechimochi import KechimochiError
 from kbridge.service import Bridge, PollStats
 from kbridge.sources import youtube as yt
 from kbridge.sources import youtube_history as yh
@@ -36,11 +37,13 @@ def make():
 
 async def step(b, reader, items, now):
     """One successful history poll at `now`, ingested and synced."""
-    out = await reader.process(items, now)
+    reader.process(items, now)
     reader._health("ok", None, now)
+    out = await reader.pending()
     st = PollStats("youtube", now)
     for p in out:
         await b.ingest(p, st)
+        p.done()
     await b.sync()
     return out
 
@@ -267,3 +270,160 @@ async def test_history_refuses_cookies_without_the_tracked_account(tmp_path):
 async def test_history_without_a_known_account_reads_as_before(tmp_path):
     b, r = _reader_with_accounts(tmp_path, ["english||"])
     assert await r.fetch()
+
+
+# ------------------------------------------------------------------ outages and kills
+class Killed(BaseException):
+    """The process dies here."""
+
+
+def make_polled(db=None):
+    """A bridge polled for real (Bridge.poll); change `page` to change what the history page shows."""
+    b, km, r = make()
+    if db is not None:
+        src = yt.YouTubeSource(b.cfg, db, FakeMeta())
+        b, r = Bridge(b.cfg, db, km, {"youtube": src}), src.history_reader
+    page = []
+
+    async def fetch():
+        return list(page)
+    r.fetch = fetch
+    return b, km, page
+
+
+async def test_viewings_survive_a_kechimochi_outage():
+    b, km, page = make_polled()
+    page[:] = [item("old00000001", 40)]
+    await b.poll("youtube", now=T0)
+    real = km.list_media
+
+    async def down():
+        raise KechimochiError(None, "ConnectError")
+    km.list_media = down
+    page[:] = [item("new00000001", 30), item("new00000002", 50, channel_id="UCnew", channel="あたらしい"), *page]
+    for minutes in (10, 11, 20):                                                     # 6 + 10 min, then 4 more
+        with pytest.raises(KechimochiError):
+            await b.poll("youtube", now=T0 + timedelta(minutes=minutes))
+        page[0] = item("new00000001", 50)
+    km.list_media = real
+    await b.poll("youtube", now=T0 + timedelta(minutes=21))                          # not waiting for the next read
+    await b.sync()
+    assert sorted(l["duration_minutes"] for l in km.logs.values()) == [10, 10]
+    for minutes in (22, 40):
+        await b.poll("youtube", now=T0 + timedelta(minutes=minutes))
+        await b.sync()
+    assert len(km.logs) == 2 and not b.db.all("SELECT * FROM yt_pending")
+
+
+@pytest.mark.parametrize("where", ["metadata", "ingest", "before done"])
+async def test_viewing_survives_a_kill(tmp_path, where):
+    b, km, page = make_polled(DB(tmp_path / "b.sqlite"))
+    page[:] = [item("old00000001", 40)]
+    await b.poll("youtube", now=T0)
+    page.insert(0, item("new00000001", 30))
+
+    async def killed(*args, **kw):
+        raise Killed
+    if where == "metadata":
+        b.sources["youtube"].meta.video = killed
+    elif where == "ingest":
+        b.ingest = killed
+    else:
+        ingest = b.ingest
+
+        async def stored_then_killed(*args):
+            await ingest(*args)
+            raise Killed
+        b.ingest = stored_then_killed
+    with pytest.raises(Killed):
+        await b.poll("youtube", now=T0 + timedelta(minutes=10))
+    b.db.conn.close()
+
+    again, _, page2 = make_polled(DB(tmp_path / "b.sqlite"))
+    again.km = again.resolver.km = again.syncer.km = km
+    page2[:] = page
+    for minutes in (11, 21, 31):
+        await again.poll("youtube", now=T0 + timedelta(minutes=minutes))
+        await again.sync()
+    assert [l["duration_minutes"] for l in km.logs.values()] == [6]
+    assert again.db.one("SELECT viewings FROM yt_history WHERE video_id='new00000001'")["viewings"] == 1
+
+
+async def test_growth_is_not_added_twice_after_a_kill_between_viewing_and_position(monkeypatch):
+    b, km, page = make_polled()
+    page[:] = [item("old00000001", 40)]
+    await b.poll("youtube", now=T0)
+    page.insert(0, item("new00000001", 30))
+    await b.poll("youtube", now=T0 + timedelta(minutes=10))
+    page[0] = item("new00000001", 50)
+
+    def killed(*args, **kw):
+        raise Killed
+    with monkeypatch.context() as m:
+        m.setattr(b.sources["youtube"].history_reader, "_store", killed)
+        with pytest.raises(Killed):
+            await b.poll("youtube", now=T0 + timedelta(minutes=20))
+    await b.poll("youtube", now=T0 + timedelta(minutes=21))
+    await b.sync()
+    assert [l["duration_minutes"] for l in km.logs.values()] == [10]
+
+
+async def test_extension_session_replaces_a_viewing_still_waiting():
+    b, km, page = make_polled()
+    page[:] = [item("old00000001", 40)]
+    await b.poll("youtube", now=T0)
+    real, t1 = km.list_media, T0 + timedelta(minutes=10)
+
+    async def down():
+        raise KechimochiError(None, "ConnectError")
+    km.list_media = down
+    page.insert(0, item("raced000001", 50))
+    with pytest.raises(KechimochiError):
+        await b.poll("youtube", now=t1)
+    b.sources["youtube"].record_progress("ext-r", "raced000001", 420, 600, {
+        "title": "動画タイトル", "channel_id": "UCy3Z4a5B6c7D8e9F0g1H2iJ", "channel": "カワセ"}, now=t1 + timedelta(minutes=1))
+    km.list_media = real
+    await b.poll("youtube", now=t1 + timedelta(minutes=2))
+    await b.sync()
+    assert [l["duration_minutes"] for l in km.logs.values()] == [7]
+
+
+async def test_waiting_minimum_bar_guess_is_not_counted_again():
+    """Seen at 10% during an outage (a 3-min guess), at 50% an hour later: 30 min in all, not 3 + 30."""
+    b, km, page = make_polled()
+    page[:] = [item("old00000001", 40)]
+    await b.poll("youtube", now=T0 - timedelta(hours=1))
+    real = km.list_media
+
+    async def down():
+        raise KechimochiError(None, "ConnectError")
+    km.list_media = down
+    page.insert(0, item("guess000001", 10, length=3600))
+    for minutes, percent in ((0, 10), (60, 50)):
+        page[0] = item("guess000001", percent, length=3600)
+        with pytest.raises(KechimochiError):
+            await b.poll("youtube", now=T0 + timedelta(minutes=minutes))
+    km.list_media = real
+    await b.poll("youtube", now=T0 + timedelta(minutes=61))
+    await b.sync()
+    assert sum(l["duration_minutes"] for l in km.logs.values()) == 30
+
+
+async def test_shorts_survive_an_outage_and_count_once():
+    b, km, page = make_polled()
+    VIDEOS["short000003"] = {"title": "ショート3", "channel_id": "UCy3Z4a5B6c7D8e9F0g1H2iJ", "channel": "カワセ", "length": 120.0}
+    page[:] = [item("old00000001", 40)]
+    await b.poll("youtube", now=T0)
+    real = km.list_media
+
+    async def down():
+        raise KechimochiError(None, "ConnectError")
+    km.list_media = down
+    page.insert(0, item("short000003", None, None, short=True))
+    for minutes in (10, 11, 20):
+        with pytest.raises(KechimochiError):
+            await b.poll("youtube", now=T0 + timedelta(minutes=minutes))
+    km.list_media = real
+    await b.poll("youtube", now=T0 + timedelta(minutes=21))
+    await b.sync()
+    assert [(l["duration_minutes"], l["notes"]) for l in km.logs.values()] == [(2, "Shorts ×1")]

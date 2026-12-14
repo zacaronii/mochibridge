@@ -205,6 +205,8 @@ class Bridge:
         self.resolver.invalidate()
         for p in polled:
             await self.ingest(p, stats)
+            if p.done:
+                p.done()
         self.db.set_cursor(name, "polled_until", iso(now))
         return stats
 

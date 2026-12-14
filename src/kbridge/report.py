@@ -100,7 +100,8 @@ async def build(db: DB, km: Kechimochi, cfg: Config, poll_stats: dict[str, PollS
             "quality": meta.get("quality", ""), "included": "yes", "reason": "", "flags": ", ".join(flags),
             "session_id": r["session_id"], "_series_key": r["series_key"], "_nagare_key": meta.get("nagare_key"),
         })
-    for r in db.all("SELECT * FROM skips"):
+    for r in db.all("SELECT source, session_id, reason, detail, meta_json FROM skips UNION ALL"
+                    " SELECT source, session_id, 'held:' || reason, NULL, meta_json FROM reviews WHERE status='pending'"):
         meta = json.loads(r["meta_json"] or "{}")
         rows.append({
             "source": r["source"], "library": meta.get("library", ""),
@@ -170,21 +171,22 @@ def _compare(rows: list[dict], klogs: list[dict], media: dict[int, dict]) -> lis
     for x in rows:
         if x["_nagare_key"] and x["series"]:
             label_by_key.setdefault(x["_nagare_key"], (x["source"], x["series"]))
-    nagare: dict[tuple[str, str], float] = defaultdict(float)
-    nagare_entries: dict[tuple[str, str], set[str]] = defaultdict(set)
+    # (series, date, source): two sources can have a series with the same title (an anime and its manga)
+    nagare: dict[tuple[str, str, str], float] = defaultdict(float)
+    nagare_entries: dict[tuple[str, str, str], set[str]] = defaultdict(set)
     for l in klogs:
         hid = nagare_history_id(l.get("notes"))
         if hid is None:
             continue
-        src_series = label_by_key.get(base_history_id(hid))
-        series = src_series[1] if src_series else f"(unmatched) {media.get(l['media_id'], {}).get('title', '?')}"
-        nagare[(series, l["date"])] += l["duration_minutes"]
-        nagare_entries[(series, l["date"])].add(f"#{l['media_id']}")
-    covered = {s for s, _ in nagare}
-    bridge: dict[tuple[str, str], float] = defaultdict(float)
+        source, series = label_by_key.get(base_history_id(hid)) or \
+            ("", f"(unmatched) {media.get(l['media_id'], {}).get('title', '?')}")
+        nagare[(series, l["date"], source)] += l["duration_minutes"]
+        nagare_entries[(series, l["date"], source)].add(f"#{l['media_id']}")
+    covered = {(source, series) for series, _, source in nagare}
+    bridge: dict[tuple[str, str, str], float] = defaultdict(float)
     for x in rows:
-        if x["included"] == "yes" and x["series"] in covered:
-            bridge[(x["series"], x["date"])] += x["minutes"]
+        if x["included"] == "yes" and (x["source"], x["series"]) in covered:
+            bridge[(x["series"], x["date"], x["source"])] += x["minutes"]
     out = []
     for key in sorted(set(nagare) | set(bridge)):
         n, b = nagare.get(key, 0), bridge.get(key, 0)

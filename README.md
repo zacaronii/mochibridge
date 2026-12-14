@@ -35,6 +35,9 @@ source adapter ──▶ filters ──▶ resolver ──▶ desired state (SQL
   (AniList native, romaji and English titles help). Content type breaks ties.
 - **Never clobbers your edits:** existing entries only get *empty* fields filled in, and extra_data keys the bridge didn't
   write (or that you changed since) are left alone. A log you delete in kechimochi is not recreated.
+- **Survives outages and restarts:** what isn't in kechimochi yet waits in the database and is sent later. If kechimochi
+  saved a log but its answer got lost, the bridge finds that log instead of sending it twice. A cover that can't be
+  fetched is tried again later, and only that entry's details wait for it.
 - **Dry run first:** `mode: dry_run` records every operation it *would* send. Nothing is written to kechimochi
   until you switch to `mode: live`.
 

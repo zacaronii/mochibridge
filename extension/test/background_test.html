@@ -1,0 +1,31 @@
+<!doctype html>
+<html><head><meta charset="utf-8"></head><body>
+<pre id="result">pending</pre>
+<script>
+  const stored = { bridge: "http://bridge", token: "t", trackedAccount: "me||" };
+  const on = { addListener() {} };
+  let onAlarm, sent = 0;
+  window.chrome = {
+    storage: { local: { get: async () => ({ ...stored }), set: async () => {} }, onChanged: on },
+    permissions: { contains: async () => true },
+    cookies: { getAll: async () => [], onChanged: on },
+    runtime: { onMessage: on, onStartup: on, onInstalled: on },
+    alarms: { create() {}, onAlarm: { addListener(f) { onAlarm = f; } } },
+  };
+  window.fetch = async () => { sent++; return { ok: true, json: async () => ({}) }; };
+</script>
+<script src="../src/background.js"></script>
+<script>
+  async function alarm(shareCookies) {
+    sent = 0;
+    stored.shareCookies = shareCookies;
+    onAlarm({ name: "kbridge-cookies-soon" });
+    for (let i = 0; i < 100; i++) await null;       // let its promises run
+    return sent;
+  }
+  (async () => {
+    const results = { turned_off: await alarm(false), still_on: await alarm(true) };
+    document.getElementById("result").textContent = "RESULT " + JSON.stringify(results);
+  })();
+</script>
+</body></html>

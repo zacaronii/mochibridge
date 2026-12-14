@@ -120,6 +120,11 @@ SCHEMA = [
     """
     ALTER TABLE push_sessions ADD COLUMN cover_url TEXT;
     """,
+    # v11: a create whose answer hasn't come yet ({log, before}), and history viewings not yet logged or skipped
+    """
+    ALTER TABLE logs ADD COLUMN create_sent TEXT;
+    CREATE TABLE yt_pending (session_id TEXT PRIMARY KEY, viewing_json TEXT NOT NULL);
+    """,
 ]
 
 

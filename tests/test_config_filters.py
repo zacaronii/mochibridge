@@ -104,3 +104,8 @@ def test_kechimochi_url_environment_overrides():
     assert (cfg.kechimochi_url, cfg.kechimochi_url_from, cfg.web_kechimochi_url) == \
         ("http://other:3000", "KECHIMOCHI_URL", "https://o.example.com")
     assert config.parse({}, {"KECHIMOCHI_URL": "http://other:3000"}).web_kechimochi_url == "http://other:3000"
+
+
+def test_once_takes_the_push_source(tmp_path):
+    from kbridge.cli import main
+    assert main(["-c", str(tmp_path / "missing.yaml"), "once", "--source", "push"]) == 2     # no config, not a usage error

@@ -11,6 +11,7 @@ from fakes import FakeKechimochi, entry
 from images import WEBP, png
 from kbridge import config
 from kbridge.db import DB
+from kbridge.kechimochi import KechimochiError
 from kbridge.service import Bridge, PollStats
 from kbridge.sources import push
 from kbridge.web.app import create_app
@@ -208,6 +209,22 @@ async def test_a_cover_uploaded_after_the_last_session_still_reaches_the_entry()
     src.store_cover("genkan", {"title": "other title", "ids": {"romm.rom_id": 117}}, WEBP)   # same entry by its id
     await b.sync()
     assert km.covers[mid][0] == WEBP and km.covers[mid][2] == "image/webp"
+
+
+async def test_a_new_upload_does_not_wait_out_an_earlier_cover_failure():
+    b, km, src = make()
+    src.record_session(body(600, 0, GAME, final=True), now=T0)
+    src.store_cover("genkan", GAME, png())
+    real = km.upload_cover
+
+    async def broken(*args, **kw):
+        raise KechimochiError(413, "too large")
+    km.upload_cover = broken
+    await poll(b, T0)
+    km.upload_cover = real
+    src.store_cover("genkan", GAME, WEBP)
+    await b.sync()
+    assert [cover[0] for cover in km.covers.values()] == [WEBP]
 
 
 async def test_a_cover_never_replaces_one_already_on_the_entry():

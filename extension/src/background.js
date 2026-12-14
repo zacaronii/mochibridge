@@ -129,5 +129,7 @@ api.runtime.onInstalled.addListener(() => checkUpdate().catch(() => {}));
 api.alarms.create("kbridge-cookies", { periodInMinutes: 60 });
 api.alarms.onAlarm.addListener((a) => {
   if (a.name === "kbridge-cookies") { shareCookies(false).catch(() => {}); checkUpdate().catch(() => {}); }
-  if (a.name === "kbridge-cookies-soon") shareCookies(true).catch(() => {});
+  if (a.name === "kbridge-cookies-soon") {       // sharing may have been turned off since the rotation
+    settings().then((s) => s.shareCookies && shareCookies(true)).catch(() => {});
+  }
 });

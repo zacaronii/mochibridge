@@ -10,8 +10,9 @@ import http.cookiejar
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import date, datetime, time, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -284,36 +285,41 @@ class HistoryReader:
                           f"history reader: {state}" + (f" ({error})" if error else ""))
 
     async def poll(self, since: datetime, now: datetime) -> list[Polled]:
+        await self._read(now)
+        return await self.pending()
+
+    async def _read(self, now: datetime) -> None:
         checked = parse_iso(self.db.get_cursor("youtube", "history_checked"))
         if checked and now - checked < self.interval:
-            return []
+            return
         try:
             items = await self.fetch()
         except SignedOut as e:
             self._health("signed_out", str(e), now)
-            return []
+            return
         except WrongAccount as e:
             self._health("wrong_account", str(e), now)
-            return []
+            return
         except FormatChanged as e:
             self._health("format_changed", str(e), now)
-            return []
+            return
         except httpx.HTTPError as e:
             self._health("error", repr(e)[:200], now)
-            return []
-        out = await self.process(items, now)
+            return
+        self.process(items, now)
         self._health("ok", None, now)
-        return out
 
     # ------------------------------------------------------------- snapshot -> viewings
-    async def process(self, items: list[HistoryItem], now: datetime) -> list[Polled]:
+    def process(self, items: list[HistoryItem], now: datetime) -> None:
+        """Compare with the stored positions. A viewing goes to `yt_pending` in the same transaction as the position
+        it came from and stays there until it has been logged (or skipped), so neither a kechimochi outage nor a
+        restart loses it."""
         tz = ZoneInfo(self.cfg.timezone)
         today = now.astimezone(tz).date()
         last_ok = parse_iso(self.db.get_cursor("youtube", "history_ok"))
         baseline = self.db.get_cursor("youtube", "history_baselined") is None
         elapsed_cap = (now - last_ok).total_seconds() if last_ok else self.interval.total_seconds()
         seen: set[str] = set()
-        out: list[Polled] = []
         for rank, it in enumerate(items):
             if it.video_id in seen:          # listed once per day watched; the newest occurrence is the state
                 continue
@@ -321,7 +327,7 @@ class HistoryReader:
             row = self.db.one("SELECT * FROM yt_history WHERE video_id=?", (it.video_id,))
             pos = (it.percent / 100 * it.length) if it.percent is not None and it.length else None
             if baseline:                     # first run: remember where everything is, log nothing
-                self._store(it, pos, rank, now, row, changed=False)
+                self._store(it, pos, rank, now, changed=False)
                 continue
             delta, flags, hold = 0.0, [], None
             if it.short:
@@ -358,17 +364,14 @@ class HistoryReader:
                     flags.append("capped")
                 delta = min(delta, elapsed_cap)
             if delta <= 0:
-                self._store(it, pos, rank, now, row, changed=False)
+                self._store(it, pos, rank, now, changed=False)
                 continue
-            p = await self._viewing(it, delta, flags, hold, now, today, row)
-            self._store(it, pos, rank, now, self.db.one("SELECT * FROM yt_history WHERE video_id=?", (it.video_id,)),
-                        changed=True)
-            if p:
-                out.append(p)
+            with self.db.tx():
+                self._viewing(it, delta, flags, hold, now, today, row)
+                self._store(it, pos, rank, now, changed=True)
         if baseline:
             self.db.set_cursor("youtube", "history_baselined", iso(now))
             self.db.event("info", "youtube", f"history reader: baseline of {len(seen)} videos recorded (nothing logged)")
-        return out
 
     @staticmethod
     def _continues(row, now: datetime, day: date) -> bool:
@@ -389,11 +392,12 @@ class HistoryReader:
         counts only if it was logged (a too-short guess that was skipped is folded into the new viewing)."""
         if self._continues(row, now, day):
             return float(row["cur_seconds"] or 0)
-        logged = self.db.one("SELECT 1 FROM logs WHERE source='youtube' AND session_id=? AND retracted=0",
-                             (f"yt:{row['cur_session']}",))
+        sid = f"yt:{row['cur_session']}"
+        logged = self.db.one("SELECT 1 FROM logs WHERE source='youtube' AND session_id=? AND retracted=0"
+                             " UNION SELECT 1 FROM yt_pending WHERE session_id=?", (sid, sid))
         return float(row["cur_seconds"] or 0) if logged else 0.0
 
-    def _store(self, it: HistoryItem, pos: float | None, rank: int, now: datetime, row, changed: bool) -> None:
+    def _store(self, it: HistoryItem, pos: float | None, rank: int, now: datetime, changed: bool) -> None:
         self.db.execute(
             "INSERT INTO yt_history(video_id, percent, position, length, first_seen, last_seen, last_change, top_rank)"
             " VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(video_id) DO UPDATE SET percent=excluded.percent,"
@@ -402,8 +406,8 @@ class HistoryReader:
             " last_change=CASE WHEN ? THEN excluded.last_change ELSE yt_history.last_change END",
             (it.video_id, it.percent, pos, it.length, iso(now), iso(now), iso(now), rank, int(changed)))
 
-    async def _viewing(self, it: HistoryItem, delta: float, flags: list[str], hold: str | None, now: datetime,
-                       today: date, row) -> Polled | None:
+    def _viewing(self, it: HistoryItem, delta: float, flags: list[str], hold: str | None, now: datetime,
+                 today: date, row) -> None:
         tz = ZoneInfo(self.cfg.timezone)
         day = section_date(it.section, today)
         # Continue the current viewing (one log that grows) or start a new one.
@@ -418,15 +422,39 @@ class HistoryReader:
             self.db.execute("INSERT INTO yt_history(video_id, first_seen, last_seen, viewings) VALUES (?,?,?,1)"
                             " ON CONFLICT(video_id) DO UPDATE SET viewings=coalesce(yt_history.viewings, 0)+1",
                             (it.video_id, iso(now), iso(now)))
+        viewing = {"item": asdict(it), "seconds": seconds, "started": iso(started), "seen": iso(now),
+                   "day": day.isoformat(), "flags": flags, "hold": hold}
         if it.short:
-            return await self._short_event(it, now, day)
+            self._keep(f"yt:short:{it.video_id}", viewing)
+            return
         self.db.execute("UPDATE yt_history SET cur_session=?, cur_seconds=?, cur_started=?, cur_date=? WHERE video_id=?",
                         (session, seconds, iso(started), day.isoformat(), it.video_id))
         # Measured (extension) or your own minutes (share sheet) win over this estimate.
-        if self.db.one("SELECT 1 FROM yt_sessions WHERE video_id=? AND updated_at >= ?",
-                       (it.video_id, iso(started - timedelta(minutes=30)))):
-            return None
-        return await self._event(f"yt:{session}", it, seconds, started, now, flags, hold)
+        if not self.db.one("SELECT 1 FROM yt_sessions WHERE video_id=? AND updated_at >= ?",
+                           (it.video_id, iso(started - timedelta(minutes=30)))):
+            self._keep(f"yt:{session}", viewing)
+
+    def _keep(self, session_id: str, viewing: dict[str, Any]) -> None:
+        self.db.execute("INSERT INTO yt_pending(session_id, viewing_json) VALUES (?,?)"
+                        " ON CONFLICT(session_id) DO UPDATE SET viewing_json=excluded.viewing_json",
+                        (session_id, json.dumps(viewing, ensure_ascii=False)))
+
+    async def pending(self) -> list[Polled]:
+        """Viewings not yet logged or skipped. The bridge calls `done` once it has stored one; until then it comes
+        back at every poll (with the same session ID, so it can't be logged twice)."""
+        out = []
+        for row in self.db.all("SELECT * FROM yt_pending ORDER BY rowid"):
+            v = json.loads(row["viewing_json"])
+            it, started, seen = HistoryItem(**v["item"]), parse_iso(v["started"]), parse_iso(v["seen"])
+            done = partial(self.db.execute, "DELETE FROM yt_pending WHERE session_id=?", (row["session_id"],))
+            p = await (self._short_event(it, seen, date.fromisoformat(v["day"])) if it.short else
+                       self._event(row["session_id"], it, v["seconds"], started, seen, v["flags"], v["hold"]))
+            if p is None:           # a Short whose channel can't be found
+                done()
+                continue
+            p.done = done
+            out.append(p)
+        return out
 
     async def _short_event(self, it: HistoryItem, now: datetime, day: date) -> Polled | None:
         info = await self.meta.video(it.video_id)

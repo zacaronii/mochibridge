@@ -336,7 +336,7 @@ def main(argv: list[str] | None = None) -> int:
             sp.add_argument("--interval", type=float, default=5)
         if name == "once":
             sp.add_argument("--since", help="poll from this point instead of the cursor: 30d, 12h, or ISO time")
-            sp.add_argument("--source", choices=["abs", "kavita", "jellyfin", "youtube"])
+            sp.add_argument("--source", choices=list(LIVE_SOURCES))
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
